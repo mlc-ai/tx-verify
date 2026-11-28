@@ -54,13 +54,34 @@ def test_generated_lean_is_fresh(exporter, kernel):
     assert fresh == (folder / "Ptx.lean").read_text()
 
 
+def _nvcc_release(text):
+    """The `release X.Y` of an nvcc version banner or a PTX header, or None."""
+    found = re.search(r"Cuda compilation tools, release (\d+\.\d+)", text)
+    return found.group(1) if found else None
+
+
+def _nvcc_for(release):
+    """An nvcc of the given release: the one on PATH, else the versioned CUDA install."""
+    candidates = [shutil.which("nvcc"), f"/usr/local/cuda-{release}/bin/nvcc"]
+    for nvcc in candidates:
+        if nvcc is None or not os.access(nvcc, os.X_OK):
+            continue
+        banner = subprocess.run([nvcc, "--version"], capture_output=True, text=True).stdout
+        if _nvcc_release(banner) == release:
+            return nvcc
+    return None
+
+
 @pytest.mark.parametrize("kernel", CUDA)
 def test_ptx_matches_nvcc(tmp_path, kernel):
-    nvcc = shutil.which("nvcc")
-    if nvcc is None:
-        pytest.skip("nvcc unavailable")
     folder = EXAMPLE / "Kernels" / kernel
     name = KERNELS[kernel]
+    # Other nvcc releases emit different PTX, so compile with the release that made the file.
+    release = _nvcc_release((folder / f"{name}.ptx").read_text())
+    assert release is not None, "the PTX header names no nvcc release"
+    nvcc = _nvcc_for(release)
+    if nvcc is None:
+        pytest.skip(f"nvcc {release} unavailable")
     out = tmp_path / f"{name}.ptx"
     subprocess.run(
         [
